@@ -341,6 +341,17 @@ class Merra2RolloutDataset(Merra2Dataset):
 
         self.nsteps = round(nstep_float)
 
+    def _candidate_specs(self):
+        """Yield ``(timestamp, input_time, lead_time, spec)`` candidates."""
+        for timestamp in sorted(self.valid_timestamps):
+            for lt in self.lead_times:
+                yield (
+                    timestamp,
+                    self.input_times[0],
+                    lt,
+                    RolloutSpec.get(timestamp, lt, self.nsteps),
+                )
+
     @ft.cached_property
     def samples(self) -> list[tuple[pd.Timestamp, int, int]]:
         """Generates list of all valid samlpes.

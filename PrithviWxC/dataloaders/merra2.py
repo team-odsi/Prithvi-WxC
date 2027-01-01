@@ -635,6 +635,13 @@ class Merra2Dataset(Dataset):
         Obtains the coordiantes (latitudes and longitudes) from a single data
         file.
         """
+        if not self.valid_timestamps:
+            raise ValueError(
+                "No matching MERRA-2 surface and vertical files found in "
+                f"time_range={self.time_range[0]}..{self.time_range[1]} "
+                f"under {self._data_path_surface} and "
+                f"{self._data_path_vertical}."
+            )
         timestamp = next(iter(self.valid_timestamps))
 
         file = self.data_file_surface(timestamp)
@@ -787,6 +794,78 @@ class Merra2Dataset(Dataset):
             valid &= ci.issubset(self.valid_climate_timestamps)
 
         return valid
+
+    def _candidate_specs(self):
+        """Yield ``(timestamp, input_time, lead_time, spec)`` candidates."""
+        dts = [(it, lt) for it in self.input_times for lt in self.lead_times]
+        for timestamp in sorted(self.valid_timestamps):
+            for it, lt in dts:
+                yield timestamp, it, lt, SampleSpec.get(timestamp, -it, lt)
+
+    def _missing_for_spec(
+        self, spec: SampleSpec
+    ) -> tuple[set[pd.Timestamp], set[tuple[int, int]]]:
+        """Return missing data timestamps and climatology keys for a spec."""
+        missing_times = set(spec.times) - self.valid_timestamps
+        missing_clim: set[tuple[int, int]] = set()
+        if self._require_clim:
+            sci = spec.climatology_info
+            ci = set(sci) if isinstance(sci, list) else {sci}
+            missing_clim = ci - self.valid_climate_timestamps
+        return missing_times, missing_clim
+
+    def _in_time_range(self, spec: SampleSpec) -> bool:
+        """Return whether all timestamps required by ``spec`` fit in range."""
+        start, end = self.time_range
+        return all(start <= t <= end for t in spec.times)
+
+    def diagnose_empty(self) -> str:
+        """Return a diagnostic message explaining why ``samples`` is empty."""
+        if len(self.samples) > 0:
+            return f"Dataset contains {len(self.samples)} valid samples."
+
+        in_range = [
+            spec
+            for _, _, _, spec in self._candidate_specs()
+            if self._in_time_range(spec)
+        ]
+        lines = [
+            "There doesn't seem to be any valid data.",
+            (
+                f"Found {len(self.valid_timestamps)} valid data timestamp(s) "
+                f"in time_range={self.time_range[0]}..{self.time_range[1]} "
+                f"for input_times={self.input_times}, "
+                f"lead_times={self.lead_times}."
+            ),
+        ]
+        if not in_range:
+            lines.append(
+                "No candidate (input, target) window fits within "
+                "time_range for the given input_times and lead_times."
+            )
+            return "\n".join(lines)
+
+        missing_times: set[pd.Timestamp] = set()
+        missing_clim: set[tuple[int, int]] = set()
+        for spec in in_range:
+            times, clim = self._missing_for_spec(spec)
+            missing_times.update(times)
+            missing_clim.update(clim)
+
+        if missing_times:
+            dates = sorted({t.strftime("%Y%m%d") for t in missing_times})
+            sample_ts = [t.isoformat() for t in sorted(missing_times)[:4]]
+            lines.append(
+                f"Missing MERRA-2 data for timestamp(s) {sample_ts} "
+                f"(expected daily files for date(s): {dates})."
+            )
+        if self._require_clim and missing_clim:
+            clim_files = [
+                f"climate_*_doy{doy:03d}_hour{hod:02d}.nc"
+                for doy, hod in sorted(missing_clim)[:4]
+            ]
+            lines.append(f"Missing climatology file(s): {clim_files}.")
+        return "\n".join(lines)
 
     @ft.cached_property
     def samples(self) -> list[tuple[pd.Timestamp, int, int]]:
